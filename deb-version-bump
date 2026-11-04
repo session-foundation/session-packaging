@@ -3,6 +3,7 @@
 # deb-version-bump — new upstream release across all active distro branches.
 #
 # Usage: ./deb-version-bump <repo> [--force] [--create-missing] [--version <ver>] [<source-ref>]
+#        ./deb-version-bump <repo> --no-bump [--version <ver>] [<source-ref>]
 #
 #   <repo>            managed checkout directory (e.g. oxen-mq)
 #   <source-ref>      branch/tag to merge as the new upstream (default: origin/stable)
@@ -18,6 +19,13 @@
 #                     needed). For pre-releases (1.2.0~pre20240724, sorts below the
 #                     eventual 1.2.0) or retractions (4.1.1+really3.31.6, sorts above
 #                     a bad 4.1.1 while actually shipping 3.31.6).
+#   --no-bump         merge <source-ref> with NO version bump and NO changelog entry,
+#                     keeping each branch's current version. For bringing a fix into
+#                     a release whose build failed, so that version was never
+#                     published. The upstream version (from CMakeLists.txt or
+#                     --version) must equal the one every branch's changelog already
+#                     carries, as must the -N if --version gives one. Missing distro
+#                     branches are not created, since a debut needs a changelog entry.
 #
 # The new version is read from <source-ref>'s top-level CMakeLists.txt (or --version);
 # the package version is <version>-1 (or the next -N, see --force) plus the per-distro
@@ -68,8 +76,12 @@ create them first with:  ./deb-add-distro $REPO <branch>"
 show_bump_status() {
     local b cur pad w=0
     for b in "${distros[@]}"; do [ "${#b}" -gt "$w" ] && w="${#b}"; done
-    # trailing dim "~…" hints that non-sid branches append their ~debN/~ubuntuNNNN.
-    msg "New package version: $(cver "$VERSION_BASE")$C_DIM~…$C_RESET  ($SRCNOTE)"
+    if [ "$NOBUMP" = 1 ]; then
+        msg "No version bump; merging upstream $(cver "$NEW_UPSTREAM")  ($SRCNOTE)"
+    else
+        # trailing dim "~…" hints that non-sid branches append their ~debN/~ubuntuNNNN.
+        msg "New package version: $(cver "$VERSION_BASE")$C_DIM~…$C_RESET  ($SRCNOTE)"
+    fi
     msg "Current package versions:"
     for b in "${distros[@]}"; do
         # cpkg adds colour escapes, so pad by the plain name's width separately.
@@ -100,6 +112,7 @@ if [ "$RESUMING" = 0 ]; then
         case "$1" in
             --force) FORCE=1 ;;
             --create-missing) CREATE_MISSING_FLAG=1 ;;
+            --no-bump) NOBUMP=1 ;;
             --version) shift; [ $# -gt 0 ] || die "--version requires a version"; VERSION_OVERRIDE="$1" ;;
             --version=*) VERSION_OVERRIDE="${1#--version=}" ;;
             -h|--help) usage 0 ;;
@@ -137,24 +150,41 @@ if [ "$RESUMING" = 0 ]; then
         SRCNOTE="from $SOURCE_REF"
     fi
 
+    if [ "$NOBUMP" = 1 ]; then
+        [ "$FORCE" = 0 ] || die "--no-bump keeps the current version, so it can't be combined with --force"
+        [ "$CREATE_MISSING_FLAG" = 0 ] || die "--no-bump can't create distro branches (a debut needs a changelog entry), so it doesn't take --create-missing"
+        # Anything but the version the packaging already carries would put different
+        # source under a version that already means something else.
+        for b in "${distros[@]}"; do
+            branch_exists "$b" || continue
+            cur="$(changelog_version "$(branch_ref "$b")")"
+            if ! dpkg --compare-versions "$NEW_UPSTREAM" eq "$(upstream_of "$cur")" ||
+                    { [ -n "$NEW_REVISION" ] && [ "$NEW_REVISION" != "$(revision_num "$cur")" ]; }; then
+                die "--no-bump: $b is at $cur, which doesn't match $NEW_UPSTREAM${NEW_REVISION:+-$NEW_REVISION}.
+--no-bump only merges into the version the packaging already carries."
+            fi
+        done
+    fi
+
     # Upstream guard on the branches that exist (a debut branch has nothing to
     # guard): catches re-running a bump whose CMakeLists version wasn't raised.
     # An explicit -N is a deliberate same-upstream re-release, so it skips this.
-    if [ "$FORCE" = 0 ] && [ -z "$NEW_REVISION" ]; then
+    if [ "$NOBUMP" = 0 ] && [ "$FORCE" = 0 ] && [ -z "$NEW_REVISION" ]; then
         for b in "${distros[@]}"; do
             branch_exists "$b" || continue
             cur="$(changelog_version "$(branch_ref "$b")")"
             if ! dpkg --compare-versions "$NEW_UPSTREAM" gt "$(upstream_of "$cur")"; then
                 die "version guard: $b is already at $cur (upstream $(upstream_of "$cur")); \
 new upstream $NEW_UPSTREAM is not greater. Use --force to re-release it at the next -N \
-(or --version $NEW_UPSTREAM-N for a specific one)."
+(or --version $NEW_UPSTREAM-N for a specific one), or --no-bump to merge it with no \
+version change if $cur was never published."
             fi
         done
     fi
 
     # Without an explicit -N, a new upstream starts at -1, but re-releasing an
     # upstream some branch already carries (--force) continues from its highest -N.
-    if [ -z "$NEW_REVISION" ]; then
+    if [ "$NOBUMP" = 0 ] && [ -z "$NEW_REVISION" ]; then
         NEW_REVISION=1
         for b in "${distros[@]}"; do
             branch_exists "$b" || continue
@@ -165,28 +195,39 @@ new upstream $NEW_UPSTREAM is not greater. Use --force to re-release it at the n
             fi
         done
     fi
-    VERSION_BASE="$NEW_UPSTREAM-$NEW_REVISION"
-    COMMIT_MSG="$NEW_UPSTREAM release"
+    if [ "$NOBUMP" = 0 ]; then
+        VERSION_BASE="$NEW_UPSTREAM-$NEW_REVISION"
+        COMMIT_MSG="$NEW_UPSTREAM release"
+    fi
     show_bump_status                       # 1) old + new versions
 
     classify_missing                       # abort now on any branch that can't be forked
 
     # dch refuses a changelog version that isn't newer, and it would only find out
     # mid-run after the merge; check up front instead. --force can't override this.
-    for b in "${distros[@]}"; do
-        branch_exists "$b" || continue
-        cur="$(changelog_version "$(branch_ref "$b")")"
-        new="$VERSION_BASE$(suffix_for "$b")"
-        dpkg --compare-versions "$new" gt "$cur" || die "$b is already at $cur; \
+    if [ "$NOBUMP" = 0 ]; then
+        for b in "${distros[@]}"; do
+            branch_exists "$b" || continue
+            cur="$(changelog_version "$(branch_ref "$b")")"
+            new="$VERSION_BASE$(suffix_for "$b")"
+            dpkg --compare-versions "$new" gt "$cur" || die "$b is already at $cur; \
 new version $new is not greater (pick a higher -N with --version $NEW_UPSTREAM-N)"
-    done
+        done
+    fi
 
     # 2)+3) single confirmation before this slow, hard-to-reverse operation. With
     # debut branches there's a third choice ([e]) to bump only what exists and skip
     # the new ones. --create-missing answers "yes, all" non-interactively. MISSING
     # ends up holding the branches we'll actually create (empty = create none).
     MISSING=()
-    if [ "${#CREATABLE[@]}" -gt 0 ]; then
+    if [ "$NOBUMP" = 1 ]; then
+        if [ "${#CREATABLE[@]}" -gt 0 ]; then
+            msg ""
+            msg "Not creating (--no-bump has no changelog entry to debut them with): $(cpkg "${CREATABLE[*]}")"
+        fi
+        [ -t 0 ] || die "not a terminal; --no-bump needs its confirmation answered"
+        confirm "Proceed with the merge?" || die "aborted"
+    elif [ "${#CREATABLE[@]}" -gt 0 ]; then
         msg ""
         msg "New distro branch(es) that would debut at $(cver "$VERSION_BASE")$C_DIM~…$C_RESET:"
         for b in "${CREATABLE[@]}"; do msg "  $(cpkg "$b")  (fork from $(cpkg "$(base_for "$b")"))"; done
@@ -269,7 +310,7 @@ proc_bump() {
         fi
     fi
     gbp pq export --commit
-    finalize_branch "$b"
+    [ "${NOBUMP:-0}" = 1 ] || finalize_branch "$b"
 }
 
 run_multibranch proc_bump

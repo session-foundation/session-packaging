@@ -84,7 +84,7 @@ etc. (the known codenames are the `version_suffix` keys in `build-distros.bash`;
 they're unique across debian/ubuntu). So `--only sid,trixie,forky` and
 `./deb-push oxen-mq sid,noble` both work.
 
-### `./deb-version-bump <repo> [--force] [--create-missing] [--version <ver>] [<source-ref>]`
+### `./deb-version-bump <repo> [--force | --no-bump] [--create-missing] [--version <ver>] [<source-ref>]`
 New upstream release across **all** active distro branches. Reads the new version
 from `<source-ref>`'s top-level `CMakeLists.txt` (`project(... VERSION x.y.z)`),
 or takes it from `--version`; the package version becomes `<version>-1<suffix>`.
@@ -98,6 +98,13 @@ re-tagged 1.3.2 and the packages are at `1.3.2-3`), either pass `--force`, which
 continues at the next `-N` (`1.3.2-4`), or give the revision explicitly with
 `--version 1.3.2-4`. Either way the new version must still outrank every branch's
 current one, because `dch` refuses anything else.
+
+If the current version was never published (its build failed, and the fix has
+since landed upstream), `--no-bump` merges `<source-ref>` with **no** version bump
+or changelog entry, keeping every branch at its current version. It refuses unless
+the upstream version (from `CMakeLists.txt`, or `--version`) equals the one every
+branch's changelog carries, and the `-N` too if `--version` gives one. It doesn't
+create missing distro branches, since a debut needs a changelog entry.
 
 If an active distro branch doesn't exist yet, it's created **as part of this
 release** rather than being a hard error. The existing branches are bumped first;
