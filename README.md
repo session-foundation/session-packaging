@@ -219,7 +219,7 @@ So, to add resolute everywhere:
 ./deb-cascade        ubuntu/resolute     # push in order, monitor CI, pause for /staging
 ```
 
-### `./deb-rebuild-broken <branch> [<repo>...] [--skip <repo>] [-m "<msg>"] [--beta] [--check]`
+### `./deb-rebuild-broken <branch> [<repo>...] [--skip <repo>] [--hide <pkg>] [-m "<msg>"] [--beta] [--check]`
 For when a distro library transition (say sid dropping `libspdlog1.15-fmt10`)
 leaves some of our published packages uninstallable. It goes through
 `build-order` like `deb-cascade`, but first checks each line with dose3: can each
@@ -242,6 +242,15 @@ because that build may predate the transition. `--check` only reports, against
 the repos as they are now. `-m` sets the
 changelog message (default "Rebuild against current `<codename>` libraries").
 
+A transition doesn't always leave anything uninstallable. When sid's `libfmt-dev`
+moved to 12, `libfmt11` stayed in the archive, so packages built against it still
+installed, while anything built against both them and the new `libfmt-dev` mixed
+the two. `--hide libfmt11` (repeatable, or comma-separated) runs the checks as if
+the archive had dropped that package already, which flags everything still built
+against it. With `--check`, repos after the first line then also show as not
+rebuildable, since our `-dev` packages they build-depend on still need the hidden
+library; the real run checks each line only once the line before it is rebuilt.
+
 Requires `apt install dose-distcheck dose-builddebcheck`, and `woodpecker-cli`
 as for `deb-cascade`. The distro archive indices are cached under
 `~/.cache/session-packaging`.
@@ -249,6 +258,7 @@ as for `deb-cascade`. The distro archive indices are cached under
 ```sh
 ./deb-rebuild-broken sid --check     # what can't be installed, and why
 ./deb-rebuild-broken sid             # rebuild those in order, monitor CI, pause for /staging
+./deb-rebuild-broken sid --hide libfmt11   # rebuild whatever still needs libfmt11
 ```
 
 ## Publishing

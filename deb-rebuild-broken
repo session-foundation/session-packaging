@@ -4,11 +4,15 @@
 # distro library transition (such as sid moving to a new fmt soname) has left
 # uninstallable on one distro, and push the rebuilds.
 #
-# Usage: ./deb-rebuild-broken <branch> [<repo>...] [--skip <repo>]... [-m "<msg>"] [--beta] [--check]
+# Usage: ./deb-rebuild-broken <branch> [<repo>...] [--skip <repo>]... [--hide <pkg>]... [-m "<msg>"] [--beta] [--check]
 #
 #   <branch>       distro branch, e.g. debian/sid (a bare codename like sid works)
 #   <repo>...      optional whitelist (default: all repos in build-order)
 #   --skip <repo>  exclude a repo (repeatable, or comma-separated)
+#   --hide <pkg>   check as if the distro archive no longer had binary package <pkg>
+#                  (repeatable, or comma-separated): for a transition whose old
+#                  library is still in the archive, such as libfmt11 once sid's
+#                  libfmt-dev moved to 12
 #   -m MSG         changelog message for the rebuilds
 #                  (default: "Rebuild against current <codename> libraries")
 #   --beta         check /staging layered on /beta instead of on the main repo
@@ -39,7 +43,9 @@
 # has already fixed it. Re-running after a failure carries on where it stopped.
 #
 # --check sees the repos as they are now, so it can't allow for rebuilds of earlier
-# lines: a later repo it reports as broken may be fixed by them.
+# lines: a later repo it reports as broken may be fixed by them. With --hide, a
+# later repo usually also shows as not rebuildable, because one of our -dev packages
+# it build-depends on still needs the hidden library until its own line is rebuilt.
 #
 # Requires dose3 (apt install dose-distcheck dose-builddebcheck) and, unless
 # --check, woodpecker-cli set up for the CI server. The distro archive indices are
@@ -59,6 +65,8 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --skip) shift; [ $# -gt 0 ] || die "--skip needs a repo (or comma-separated list)"; IFS=, read -ra _sk <<< "$1"; skip+=("${_sk[@]}") ;;
         --skip=*) IFS=, read -ra _sk <<< "${1#--skip=}"; skip+=("${_sk[@]}") ;;
+        --hide) shift; [ $# -gt 0 ] || die "--hide needs a package (or comma-separated list)"; IFS=, read -ra _hd <<< "$1"; DISTRO_HIDE+=("${_hd[@]}") ;;
+        --hide=*) IFS=, read -ra _hd <<< "${1#--hide=}"; DISTRO_HIDE+=("${_hd[@]}") ;;
         -m) shift; [ $# -gt 0 ] || die "-m requires a message"; message="$1" ;;
         -m*) message="${1#-m}" ;;
         --beta) BASE="/beta" ;;
@@ -322,8 +330,8 @@ if [ "$check" = 1 ]; then
     fi
     [ "${#rebuildable[@]}" -eq 0 ] || msg "Rebuild would fix:   $(cpkg "${rebuildable[*]}")"
     [ "${#blocked[@]}" -eq 0 ]     || msg "Rebuild can't fix:   $(cpkg "${blocked[*]}")"
-    msg "Rebuilding earlier steps can also fix later repos, which this check can't foresee."
-    msg "Rebuild with:  ./deb-rebuild-broken $branch${BASE:+ --beta}"
+    msg "Rebuilding earlier steps can also fix later repos, broken or not rebuildable, which this check can't foresee."
+    msg "Rebuild with:  ./deb-rebuild-broken $branch${BASE:+ --beta}${DISTRO_HIDE[*]:+ --hide $(IFS=,; printf '%s' "${DISTRO_HIDE[*]}")}"
     exit 1
 fi
 msg "${C_OK}Rebuilt:${C_RESET} $(cpkg "${rebuilt[*]:-(none)}")"

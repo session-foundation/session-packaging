@@ -39,7 +39,9 @@ contains that packaging; it orchestrates it.
   `build-order` line it uses dose3 (`dose-debcheck`/`dose-builddebcheck`) to find
   which repos' newest packages in main + `/staging` (`--beta`: `/beta` +
   `/staging`) can't be installed from the distro archive plus those repos,
-  `deb-rebuild --only`s those (`+M`) and pushes them. The
+  `deb-rebuild --only`s those (`+M`) and pushes them. `--hide <pkg>` drops
+  binaries from the distro indices first (`DISTRO_HIDE`), for a transition whose
+  old library lingers in the archive. The
   push/watch/publish-wait steps are shared with `deb-cascade` in lib.bash.
 * `build-order` — hand-maintained cross-repo dependency ordering (one line per
   parallelizable build step). Derived from `is_our_package` build-deps.

@@ -1104,12 +1104,64 @@ fetch_distro_indices() {
     done
 }
 
+# Binary packages that distro_indices leaves out of the distro archive, so that the
+# checks see what happens once the archive drops them. A transition can leave the
+# old library in the archive for a while after its -dev package has moved on (sid
+# kept libfmt11 beside libfmt12), and packages still built against it then look
+# installable although new builds mix the two.
+DISTRO_HIDE=()
+
 # Set DISTRO_INDICES to the cached paths of <branch>'s distro archive indices for
-# <arch>, fetching them first if fetch_distro_indices hasn't. Same subshell caveat.
+# <arch>, fetching them first if fetch_distro_indices hasn't, or, with DISTRO_HIDE
+# set, to copies of them without those packages. Same subshell caveat.
 DISTRO_INDICES=()
+declare -gA _hidden_indices=()
+_hide_dir=""
 distro_indices() {
+    local key="$1|$2" f out p i=0
     fetch_distro_indices "$1" "$2"
-    mapfile -t DISTRO_INDICES < <(printf '%s' "${_distro_indices[$1|$2]}")
+    mapfile -t DISTRO_INDICES < <(printf '%s' "${_distro_indices[$key]}")
+    [ "${#DISTRO_HIDE[@]}" -gt 0 ] || return 0
+    if [ -z "${_hidden_indices[$key]+set}" ]; then
+        # In the cache dir rather than /tmp: an uncompressed sid index is tens of MB
+        # per arch, too much for a tmpfs.
+        if [ -z "$_hide_dir" ]; then
+            mkdir -p "$INDEX_CACHE"
+            _hide_dir="$(mktemp -d "$INDEX_CACHE/hidden.XXXXXX")"
+            trap 'rm -rf "$_hide_dir"' EXIT
+        fi
+        msg "${C_DIM}hiding ${DISTRO_HIDE[*]} from the $1 archive for $2...$C_RESET"
+        _hidden_indices[$key]=""
+        for f in "${DISTRO_INDICES[@]}"; do
+            out="$_hide_dir/${2}_$i" i=$((i + 1))
+            index_without "$f" "$out.found" "${DISTRO_HIDE[@]}" > "$out"
+            _hidden_indices[$key]+="$out"$'\n'
+        done
+        for p in "${DISTRO_HIDE[@]}"; do
+            grep -qxF -- "$p" "$_hide_dir/${2}_"*.found ||
+                warn "--hide $p: no such package in the $1 archive for $2"
+        done
+    fi
+    mapfile -t DISTRO_INDICES < <(printf '%s' "${_hidden_indices[$key]}")
+}
+
+# Packages index <file> (plain or gzipped) without the stanzas of binary packages
+# <pkg>...; the names of those it found are written to <found>, one per line.
+index_without() {
+    local file="$1" found="$2"; shift 2
+    : > "$found"
+    zcat -f "$file" | awk -v hide="$*" -v found="$found" '
+        BEGIN {
+            RS = ""; FS = "\n"
+            n = split(hide, h, " "); for (i = 1; i <= n; i++) skip[h[i]] = 1
+        }
+        {
+            pkg = ""
+            for (i = 1; i <= NF; i++)
+                if ($i ~ /^Package:/) { pkg = $i; sub(/^Package:[ \t]*/, "", pkg); break }
+            if (pkg in skip) { print pkg > found; next }
+            printf "%s\n\n", $0
+        }'
 }
 
 # Source package name in <ref>'s debian/control (often not the checkout's name:
