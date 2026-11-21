@@ -148,7 +148,15 @@ proc_patch() {
     else
         ensure_resolved "$b" "$RESUME_PHASE"
     fi
+    local before
+    before="$(git rev-parse "refs/heads/$b")"
     gbp pq export --commit
+    # gbp names the export commit "Rediff patches" when more than one patch changes,
+    # and gbp dch makes the changelog from commit subjects, so give it the -m message.
+    # Only a commit the export made: with nothing to export, HEAD is the branch's own.
+    if [ -n "${COMMIT_MSG:-}" ] && [ "$(git rev-parse HEAD)" != "$before" ]; then
+        git commit -q --amend -m "$COMMIT_MSG"
+    fi
     # --no-bump: the exported-patch commit is the whole change; no changelog/version.
     [ "${NOBUMP:-0}" = 1 ] || finalize_branch "$b"
 }
