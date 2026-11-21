@@ -40,8 +40,9 @@ contains that packaging; it orchestrates it.
   which repos' newest packages in main + `/staging` (`--beta`: `/beta` +
   `/staging`) can't be installed from the distro archive plus those repos,
   `deb-rebuild --only`s those (`+M`) and pushes them. `--hide <pkg>` drops
-  binaries from the distro indices first (`DISTRO_HIDE`), for a transition whose
-  old library lingers in the archive. The
+  binaries from the distro indices and from ours first (`HIDE_PKGS`), for a
+  transition whose old library lingers in the archive or, for one of ours, in
+  reprepro beside its new soname. The
   push/watch/publish-wait steps are shared with `deb-cascade` in lib.bash.
 * `build-order` — hand-maintained cross-repo dependency ordering (one line per
   parallelizable build step). Derived from `is_our_package` build-deps.

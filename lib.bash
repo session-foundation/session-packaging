@@ -1104,45 +1104,68 @@ fetch_distro_indices() {
     done
 }
 
-# Binary packages that distro_indices leaves out of the distro archive, so that the
-# checks see what happens once the archive drops them. A transition can leave the
-# old library in the archive for a while after its -dev package has moved on (sid
-# kept libfmt11 beside libfmt12), and packages still built against it then look
-# installable although new builds mix the two.
-DISTRO_HIDE=()
-
 # Set DISTRO_INDICES to the cached paths of <branch>'s distro archive indices for
-# <arch>, fetching them first if fetch_distro_indices hasn't, or, with DISTRO_HIDE
-# set, to copies of them without those packages. Same subshell caveat.
+# <arch>, fetching them first if fetch_distro_indices hasn't. Same subshell caveat.
 DISTRO_INDICES=()
-declare -gA _hidden_indices=()
-_hide_dir=""
 distro_indices() {
-    local key="$1|$2" f out p i=0
     fetch_distro_indices "$1" "$2"
-    mapfile -t DISTRO_INDICES < <(printf '%s' "${_distro_indices[$key]}")
-    [ "${#DISTRO_HIDE[@]}" -gt 0 ] || return 0
-    if [ -z "${_hidden_indices[$key]+set}" ]; then
-        # In the cache dir rather than /tmp: an uncompressed sid index is tens of MB
-        # per arch, too much for a tmpfs.
-        if [ -z "$_hide_dir" ]; then
-            mkdir -p "$INDEX_CACHE"
-            _hide_dir="$(mktemp -d "$INDEX_CACHE/hidden.XXXXXX")"
-            trap 'rm -rf "$_hide_dir"' EXIT
+    mapfile -t DISTRO_INDICES < <(printf '%s' "${_distro_indices[$1|$2]}")
+}
+
+# Binary packages that the installability checks treat as gone, from the distro
+# archive and from our own repos alike, so that they see what happens once those are
+# dropped. A transition can leave the old library around for a while after its -dev
+# package has moved on: sid kept libfmt11 beside libfmt12, and reprepro keeps a
+# superseded soname of ours (liboxen-logging1.2 beside 1.3) until it is removed by
+# hand. Packages still built against it then look installable although new builds
+# mix the two.
+HIDE_PKGS=()
+
+# hide_from_indices <what> <file>...
+#
+# Make copies of the Packages indices <file>... without HIDE_PKGS, for hidden_index
+# to return, and warn about any of HIDE_PKGS that none of them has (<what> names the
+# set in messages). A copy is remade when its index changes, as ours do when a
+# /staging publish lands mid-run. Call this directly, not in a subshell, or the copies
+# are lost.
+declare -gA _hidden_copy=() _hidden_made=() _hide_noted=()
+_hide_dir=""
+hide_from_indices() {
+    local what="$1" f key out p made=0; shift
+    [ "${#HIDE_PKGS[@]}" -gt 0 ] || return 0
+    local -a outs=()
+    for f; do
+        key="$f@$(stat -c '%Y.%s' "$f")"
+        if [ -z "${_hidden_made[$key]+set}" ]; then
+            # In the cache dir rather than /tmp: an uncompressed sid index is tens of
+            # MB per arch, too much for a tmpfs.
+            if [ -z "$_hide_dir" ]; then
+                mkdir -p "$INDEX_CACHE"
+                _hide_dir="$(mktemp -d "$INDEX_CACHE/hidden.XXXXXX")"
+                trap 'rm -rf "$_hide_dir"' EXIT
+            fi
+            out="$_hide_dir/${#_hidden_made[@]}"
+            index_without "$f" "$out.found" "${HIDE_PKGS[@]}" > "$out"
+            _hidden_made[$key]="$out" made=1
         fi
-        msg "${C_DIM}hiding ${DISTRO_HIDE[*]} from the $1 archive for $2...$C_RESET"
-        _hidden_indices[$key]=""
-        for f in "${DISTRO_INDICES[@]}"; do
-            out="$_hide_dir/${2}_$i" i=$((i + 1))
-            index_without "$f" "$out.found" "${DISTRO_HIDE[@]}" > "$out"
-            _hidden_indices[$key]+="$out"$'\n'
-        done
-        for p in "${DISTRO_HIDE[@]}"; do
-            grep -qxF -- "$p" "$_hide_dir/${2}_"*.found ||
-                warn "--hide $p: no such package in the $1 archive for $2"
-        done
-    fi
-    mapfile -t DISTRO_INDICES < <(printf '%s' "${_hidden_indices[$key]}")
+        _hidden_copy[$f]="${_hidden_made[$key]}"
+        outs+=("${_hidden_made[$key]}")
+    done
+    [ "$made" = 1 ] || return 0
+    [ -n "${_hide_noted[$what]:-}" ] || msg "${C_DIM}hiding ${HIDE_PKGS[*]} from $what...$C_RESET"
+    for p in "${HIDE_PKGS[@]}"; do
+        [ -z "${_hide_noted[$what|$p]:-}" ] || continue
+        grep -qxF -- "$p" "${outs[@]/%/.found}" && continue
+        warn "--hide $p: no such package in $what"
+        _hide_noted[$what|$p]=1
+    done
+    _hide_noted[$what]=1
+}
+
+# The copy of Packages index <file> that hide_from_indices made without HIDE_PKGS,
+# or <file> itself when nothing is hidden.
+hidden_index() {
+    printf '%s\n' "${_hidden_copy[$1]:-$1}"
 }
 
 # Packages index <file> (plain or gzipped) without the stanzas of binary packages

@@ -245,9 +245,13 @@ changelog message (default "Rebuild against current `<codename>` libraries").
 A transition doesn't always leave anything uninstallable. When sid's `libfmt-dev`
 moved to 12, `libfmt11` stayed in the archive, so packages built against it still
 installed, while anything built against both them and the new `libfmt-dev` mixed
-the two. `--hide libfmt11` (repeatable, or comma-separated) runs the checks as if
-the archive had dropped that package already, which flags everything still built
-against it. With `--check`, repos after the first line then also show as not
+the two. The same goes for our own libraries: once `liboxen-logging1.3` is
+published, reprepro still keeps `liboxen-logging1.2`, so its consumers look fine.
+`--hide libfmt11` (repeatable, or comma-separated) runs the checks as if the
+distro archive and our repos had both dropped that package already, which flags
+everything still built against it. A hidden package that a repo's newest
+published version still builds stays installable, with a warning: the hide takes
+effect once a version without it is published. With `--check`, repos after the first line then also show as not
 rebuildable, since our `-dev` packages they build-depend on still need the hidden
 library; the real run checks each line only once the line before it is rebuilt.
 
@@ -259,6 +263,7 @@ as for `deb-cascade`. The distro archive indices are cached under
 ./deb-rebuild-broken sid --check     # what can't be installed, and why
 ./deb-rebuild-broken sid             # rebuild those in order, monitor CI, pause for /staging
 ./deb-rebuild-broken sid --hide libfmt11   # rebuild whatever still needs libfmt11
+./deb-rebuild-broken sid --hide liboxen-logging1.2   # ... or our superseded soname
 ```
 
 ## Publishing

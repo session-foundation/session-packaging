@@ -9,10 +9,11 @@
 #   <branch>       distro branch, e.g. debian/sid (a bare codename like sid works)
 #   <repo>...      optional whitelist (default: all repos in build-order)
 #   --skip <repo>  exclude a repo (repeatable, or comma-separated)
-#   --hide <pkg>   check as if the distro archive no longer had binary package <pkg>
-#                  (repeatable, or comma-separated): for a transition whose old
-#                  library is still in the archive, such as libfmt11 once sid's
-#                  libfmt-dev moved to 12
+#   --hide <pkg>   check as if neither the distro archive nor our repos had binary
+#                  package <pkg> any more (repeatable, or comma-separated): for a
+#                  transition whose old library is still around, such as libfmt11
+#                  in sid's archive once libfmt-dev moved to 12, or our own
+#                  liboxen-logging1.2, which reprepro keeps beside 1.3
 #   -m MSG         changelog message for the rebuilds
 #                  (default: "Rebuild against current <codename> libraries")
 #   --beta         check /staging layered on /beta instead of on the main repo
@@ -65,8 +66,8 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --skip) shift; [ $# -gt 0 ] || die "--skip needs a repo (or comma-separated list)"; IFS=, read -ra _sk <<< "$1"; skip+=("${_sk[@]}") ;;
         --skip=*) IFS=, read -ra _sk <<< "${1#--skip=}"; skip+=("${_sk[@]}") ;;
-        --hide) shift; [ $# -gt 0 ] || die "--hide needs a package (or comma-separated list)"; IFS=, read -ra _hd <<< "$1"; DISTRO_HIDE+=("${_hd[@]}") ;;
-        --hide=*) IFS=, read -ra _hd <<< "${1#--hide=}"; DISTRO_HIDE+=("${_hd[@]}") ;;
+        --hide) shift; [ $# -gt 0 ] || die "--hide needs a package (or comma-separated list)"; IFS=, read -ra _hd <<< "$1"; HIDE_PKGS+=("${_hd[@]}") ;;
+        --hide=*) IFS=, read -ra _hd <<< "${1#--hide=}"; HIDE_PKGS+=("${_hd[@]}") ;;
         -m) shift; [ $# -gt 0 ] || die "-m requires a message"; message="$1" ;;
         -m*) message="${1#-m}" ;;
         --beta) BASE="/beta" ;;
@@ -106,7 +107,7 @@ want() {
 # build-deps are checked for every repo, before knowing which are broken, so that
 # they don't have to wait for the installability results; only the broken ones'
 # results are used.
-declare -A R_STATE=() R_VER=() R_PKGS=() R_WHY=() R_BLOCK=()
+declare -A R_STATE=() R_VER=() R_PKGS=() R_WHY=() R_BLOCK=() still_built_noted=()
 check_repos() {
     local r ref arch v f k s pkg reason out work fg srcs
     local -a all_arches urls paths ours bg
@@ -160,12 +161,20 @@ check_repos() {
             printf '%s\n\n' "$out" >> "$fg"
             while read -r pkg; do
                 owner[$pkg]="$r"
+                # A hidden package in the checked set stays installable through it,
+                # so hiding it only takes effect once a version without it is
+                # published.
+                if in_list "$pkg" "${HIDE_PKGS[*]:-}" && [ -z "${still_built_noted[$pkg]:-}" ]; then
+                    warn "--hide $pkg: $r's newest published version ($v) still builds it, so it stays installable until a version without it is published"
+                    still_built_noted[$pkg]=1
+                fi
             done < <(printf '%s\n' "$out" | sed -n 's/^Package:[[:space:]]*//p')
         done
         distro_indices "$branch" "$arch"
+        hide_from_indices "the $branch archive and our repos for $arch" "${ours[@]}" "${DISTRO_INDICES[@]}"
         if [ -s "$fg" ]; then
             bg=()
-            for f in "${ours[@]}" "${DISTRO_INDICES[@]}"; do bg+=(--bg "$f"); done
+            for f in "${ours[@]}" "${DISTRO_INDICES[@]}"; do bg+=(--bg "$(hidden_index "$f")"); done
             dose_run dose-debcheck --deb-native-arch="$arch" --failures --explain --fg "$fg" "${bg[@]}" \
                 > "$work/$arch.debcheck" &
             job[$arch.debcheck]=$!
@@ -173,8 +182,10 @@ check_repos() {
         # Only $STAGING here: CI builds install their build-deps from it alone, not
         # layered on another repo.
         if [ -s "$srcs" ] && [ -n "${idx[$STAGING|$arch]}" ]; then
+            bg=()
+            for f in "${idx[$STAGING|$arch]}" "${DISTRO_INDICES[@]}"; do bg+=("$(hidden_index "$f")"); done
             dose_run dose-builddebcheck --deb-native-arch="$arch" --failures --explain \
-                "${idx[$STAGING|$arch]}" "${DISTRO_INDICES[@]}" "$srcs" > "$work/$arch.builddebcheck" &
+                "${bg[@]}" "$srcs" > "$work/$arch.builddebcheck" &
             job[$arch.builddebcheck]=$!
         fi
     done
@@ -331,7 +342,7 @@ if [ "$check" = 1 ]; then
     [ "${#rebuildable[@]}" -eq 0 ] || msg "Rebuild would fix:   $(cpkg "${rebuildable[*]}")"
     [ "${#blocked[@]}" -eq 0 ]     || msg "Rebuild can't fix:   $(cpkg "${blocked[*]}")"
     msg "Rebuilding earlier steps can also fix later repos, broken or not rebuildable, which this check can't foresee."
-    msg "Rebuild with:  ./deb-rebuild-broken $branch${BASE:+ --beta}${DISTRO_HIDE[*]:+ --hide $(IFS=,; printf '%s' "${DISTRO_HIDE[*]}")}"
+    msg "Rebuild with:  ./deb-rebuild-broken $branch${BASE:+ --beta}${HIDE_PKGS[*]:+ --hide $(IFS=,; printf '%s' "${HIDE_PKGS[*]}")}"
     exit 1
 fi
 msg "${C_OK}Rebuilt:${C_RESET} $(cpkg "${rebuilt[*]:-(none)}")"
